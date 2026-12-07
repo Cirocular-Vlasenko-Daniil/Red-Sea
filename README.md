@@ -1,5 +1,7 @@
 # RED SEA
 
+**1.2** — One firmware image supports 128×32 and 128×64 OLEDs. RED SEA reads the display height from the HUB at startup. On the taller screen, MAIN and SEQUENCER show the transport and tempo in the header, with controls along the bottom.
+
 **A weather-themed algorithmic MIDI sequencer and CC modulator, built on a single ESP32-C3.**
 
 **RED SEA** generates continuously evolving MIDI Control Change modulation and step-sequenced notes, controlled by one of five algorithmic engines. It has a 128×32 OLED display, one encoder, four buttons, and standard DIN MIDI in/out. Built for hardware platform [**ESPidi** by Eugene Carlo](https://github.com/EugeneCarlo/ESPidi)
@@ -67,7 +69,7 @@ Wiring reference (see `Pins::` in the source for the authoritative list):
 
 ## Status
 
-Current version — 1.1: per-parameter MIDI channels, note length, Freeze Roll, swing and the TWST engine. What changed since 1.0: [CHANGELOG.md](CHANGELOG.md). Issues and pull requests welcome.
+Previous version — 1.1: per-parameter MIDI channels, note length, Freeze Roll, swing and the TWST engine. What changed since 1.0: [CHANGELOG.md](CHANGELOG.md). Issues and pull requests welcome.
 
 Updating from the first release: the old global MIDI channel is copied to all four parameters on first boot, so the device behaves as before until you change the routing.
 

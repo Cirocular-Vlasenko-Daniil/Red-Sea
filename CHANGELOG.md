@@ -2,6 +2,10 @@
 
 Changes in RED SEA compared to version 1.0 (released 2026-08-17). Русская версия: [CHANGELOG.ru.md](CHANGELOG.ru.md).
 
+## 1.2
+
+One firmware image supports 128×32 and 128×64 OLEDs. RED SEA reads the display height from the HUB at startup. On the taller screen, MAIN and SEQUENCER show the transport and tempo in the header, with controls along the bottom.
+
 ## 1.1 — 2026-10-23
 
 The [manual](MANUAL.md) describes this version.

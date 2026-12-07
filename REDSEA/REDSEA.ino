@@ -6,7 +6,7 @@
 #include <ESPidiHub.h>
 
 // Имя и версия для ESPidi HUB. Смена версии = новая сборка для сайта (workflow, espidi.json).
-ESPIDI_FIRMWARE("redsea", "RED SEA", "1.1", "Daniil Vlasenko");
+ESPIDI_FIRMWARE("redsea", "RED SEA", "1.2", "Daniil Vlasenko");
 #include "cover.h"  // из cover.png: python3 <ESPidi-HUB>/tools/espidi_hub.py repo . --sync-cover
 
 // ============================================================
@@ -28,10 +28,10 @@ namespace Pins {
 
 namespace Display {
   constexpr uint8_t W = 128;
-  constexpr uint8_t H = 32;
+  uint8_t H = 32;
   constexpr uint8_t COL_W = 31;
-  constexpr uint8_t METER_Y = 12;
-  constexpr uint8_t METER_H = 20;
+  uint8_t METER_Y = 12;
+  uint8_t METER_H = 20;
 }
 
 // Экран с передачей кадра по I²C в отдельной задаче. Отрисовка идёт как раньше, в буфер
@@ -51,7 +51,7 @@ public:
   void flush() {
     if (!task) { display(); return; }  // до запуска задачи (setup) — как раньше
     portENTER_CRITICAL(&mux);
-    memcpy(pending, getBuffer(), FRAME_BYTES);
+    memcpy(pending, getBuffer(), frameBytes);
     hasPending = true;
     portEXIT_CRITICAL(&mux);
     xTaskNotifyGive(task);
@@ -63,10 +63,11 @@ public:
   }
 
 private:
-  static constexpr uint16_t FRAME_BYTES = Display::W * Display::H / 8;
-  uint8_t pending[FRAME_BYTES];
-  uint8_t sending[FRAME_BYTES];
-  uint8_t lastSent[FRAME_BYTES];
+  static constexpr uint16_t MAX_BYTES = Display::W * 64 / 8;
+  const uint16_t frameBytes = Display::W * Display::H / 8;
+  uint8_t pending[MAX_BYTES];
+  uint8_t sending[MAX_BYTES];
+  uint8_t lastSent[MAX_BYTES];
   volatile bool hasPending = false;
   volatile bool sendingNow = false;
   bool hasLastSent = false;
@@ -80,13 +81,13 @@ private:
       for (;;) {
         portENTER_CRITICAL(&d->mux);
         if (!d->hasPending) { portEXIT_CRITICAL(&d->mux); break; }
-        memcpy(d->sending, d->pending, FRAME_BYTES);
+        memcpy(d->sending, d->pending, d->frameBytes);
         d->hasPending = false;
         d->sendingNow = true;
         portEXIT_CRITICAL(&d->mux);
-        if (!d->hasLastSent || memcmp(d->sending, d->lastSent, FRAME_BYTES) != 0) {
+        if (!d->hasLastSent || memcmp(d->sending, d->lastSent, d->frameBytes) != 0) {
           d->sendFrame(d->sending);
-          memcpy(d->lastSent, d->sending, FRAME_BYTES);
+          memcpy(d->lastSent, d->sending, d->frameBytes);
           d->hasLastSent = true;
         }
         d->sendingNow = false;
@@ -96,7 +97,7 @@ private:
 
   // То же, что Adafruit_SSD1306::display() для I²C, но из переданного буфера.
   void sendFrame(const uint8_t* buf) {
-    static const uint8_t addressing[] = {SSD1306_PAGEADDR, 0, 0xFF, SSD1306_COLUMNADDR};
+    const uint8_t addressing[] = {SSD1306_PAGEADDR, 0, uint8_t(Display::H / 8 - 1), SSD1306_COLUMNADDR};
     const uint16_t chunk = min(256, I2C_BUFFER_LENGTH);
     wire->setClock(wireClk);
     ssd1306_commandList(addressing, sizeof(addressing));
@@ -105,7 +106,7 @@ private:
     wire->beginTransmission(i2caddr);
     wire->write((uint8_t)0x40);
     uint16_t bytesOut = 1;
-    for (uint16_t i = 0; i < FRAME_BYTES; i++) {
+    for (uint16_t i = 0; i < frameBytes; i++) {
       if (bytesOut >= chunk) {
         wire->endTransmission();
         wire->beginTransmission(i2caddr);
@@ -120,7 +121,7 @@ private:
   }
 };
 
-RedSeaDisplay display(Display::W, Display::H, &Wire, -1);
+RedSeaDisplay* oled;
 HardwareSerial midi(1);
 
 // ------------------------------------------------------------
@@ -2874,16 +2875,16 @@ void resetSequencerState() {
 // 12. ОТРИСОВКА
 // ============================================================
 void drawTextWithOutline(int16_t x, int16_t y, const char* text, uint16_t color, uint16_t outlineColor) {
-  display.setCursor(x-1, y); display.setTextColor(outlineColor); display.print(text);
-  display.setCursor(x+1, y); display.print(text);
-  display.setCursor(x, y-1); display.print(text);
-  display.setCursor(x, y+1); display.print(text);
-  display.setCursor(x, y); display.setTextColor(color); display.print(text);
+  oled->setCursor(x-1, y); oled->setTextColor(outlineColor); oled->print(text);
+  oled->setCursor(x+1, y); oled->print(text);
+  oled->setCursor(x, y-1); oled->print(text);
+  oled->setCursor(x, y+1); oled->print(text);
+  oled->setCursor(x, y); oled->setTextColor(color); oled->print(text);
 }
 
 void drawDashedRect(uint8_t x, uint8_t y, uint8_t w, uint8_t h, uint16_t color) {
-  for (uint8_t i=0; i<w; i+=2) { display.drawPixel(x+i, y, color); display.drawPixel(x+i, y+h-1, color); }
-  for (uint8_t i=0; i<h; i+=2) { display.drawPixel(x, y+i, color); display.drawPixel(x+w-1, y+i, color); }
+  for (uint8_t i=0; i<w; i+=2) { oled->drawPixel(x+i, y, color); oled->drawPixel(x+i, y+h-1, color); }
+  for (uint8_t i=0; i<h; i+=2) { oled->drawPixel(x, y+i, color); oled->drawPixel(x+w-1, y+i, color); }
 }
 
 void drawDitherFill(uint8_t x, uint8_t y, uint8_t w, uint8_t h, uint8_t fillPct, uint32_t time, uint8_t amt, bool invert=false) {
@@ -2916,21 +2917,21 @@ void drawDitherFill(uint8_t x, uint8_t y, uint8_t w, uint8_t h, uint8_t fillPct,
         if (pat < patThreshold) white = true;
         else if (noise < noiseThreshold) white = true;
       }
-      if (white) display.drawPixel(px, py, invert ? SSD1306_BLACK : SSD1306_WHITE);
+      if (white) oled->drawPixel(px, py, invert ? SSD1306_BLACK : SSD1306_WHITE);
     }
   }
 }
 
 void drawCornerCursor(uint8_t x, uint8_t y, uint8_t w, uint8_t h, uint16_t color) {
   for (uint8_t i=0; i<3; i++) {
-    if (x+i < Display::W && y < Display::H) display.drawPixel(x+i, y, color);
-    if (x < Display::W && y+i < Display::H) display.drawPixel(x, y+i, color);
-    if (x+w-1-i < Display::W && y < Display::H) display.drawPixel(x+w-1-i, y, color);
-    if (x+w-1 < Display::W && y+i < Display::H) display.drawPixel(x+w-1, y+i, color);
-    if (x+i < Display::W && y+h-1 < Display::H) display.drawPixel(x+i, y+h-1, color);
-    if (x < Display::W && y+h-1-i < Display::H) display.drawPixel(x, y+h-1-i, color);
-    if (x+w-1-i < Display::W && y+h-1 < Display::H) display.drawPixel(x+w-1-i, y+h-1, color);
-    if (x+w-1 < Display::W && y+h-1-i < Display::H) display.drawPixel(x+w-1, y+h-1-i, color);
+    if (x+i < Display::W && y < Display::H) oled->drawPixel(x+i, y, color);
+    if (x < Display::W && y+i < Display::H) oled->drawPixel(x, y+i, color);
+    if (x+w-1-i < Display::W && y < Display::H) oled->drawPixel(x+w-1-i, y, color);
+    if (x+w-1 < Display::W && y+i < Display::H) oled->drawPixel(x+w-1, y+i, color);
+    if (x+i < Display::W && y+h-1 < Display::H) oled->drawPixel(x+i, y+h-1, color);
+    if (x < Display::W && y+h-1-i < Display::H) oled->drawPixel(x, y+h-1-i, color);
+    if (x+w-1-i < Display::W && y+h-1 < Display::H) oled->drawPixel(x+w-1-i, y+h-1, color);
+    if (x+w-1 < Display::W && y+h-1-i < Display::H) oled->drawPixel(x+w-1, y+h-1-i, color);
   }
 }
 
@@ -2945,14 +2946,14 @@ void drawWaveform(uint8_t x, uint8_t y, uint8_t w, uint8_t h, uint8_t type, int8
     int py = y + h/2 - (int)(val * (h/2 - 1));
     if (py < y) py = y;
     if (py >= y+h) py = y+h-1;
-    if (px == 0) display.drawPixel(x+px, py, color);
+    if (px == 0) oled->drawPixel(x+px, py, color);
     else {
       int prevPy = y + h/2 - (int)(prevVal * (h/2 - 1));
       if (prevPy < y) prevPy = y;
       if (prevPy >= y+h) prevPy = y+h-1;
       int minY = min(prevPy, py), maxY = max(prevPy, py);
       for (int lineY = minY; lineY <= maxY; lineY++) {
-        if (lineY >= y && lineY < y+h) display.drawPixel(x+px, lineY, color);
+        if (lineY >= y && lineY < y+h) oled->drawPixel(x+px, lineY, color);
       }
     }
     prevVal = val;
@@ -2963,8 +2964,8 @@ void drawWaveform(uint8_t x, uint8_t y, uint8_t w, uint8_t h, uint8_t type, int8
 void drawSeaLines(uint32_t time, uint8_t amt, bool bypass=false) {
   if (!state.gfxEnabled) return;
   uint16_t color = bypass ? SSD1306_BLACK : SSD1306_WHITE;
-  uint8_t yTop = 7 + (int8_t)(animSin(time / 1200.0f) * 1.5);
-  uint8_t yBottom = 17 + (int8_t)(animCos(time / 1400.0f) * 1.5);
+  uint8_t yTop = (Display::H == 64 ? 23 : 7) + (int8_t)(animSin(time / 1200.0f) * 1.5);
+  uint8_t yBottom = (Display::H == 64 ? 29 : 17) + (int8_t)(animCos(time / 1400.0f) * 1.5);
   // Порог по столбцу зависит только от x и AMT — таблица пересчитывается, лишь когда
   // меняется AMT. Фаза волны от времени одна на весь кадр.
   static uint8_t thresholds[Display::W];
@@ -2987,8 +2988,8 @@ void drawSeaLines(uint32_t time, uint8_t amt, bool bypass=false) {
     uint8_t patTop = bayer[(y1 + time/60) & 7][(x + time/80) & 7];
     uint8_t patBottom = bayer[(y2 + time/70) & 7][(x + time/90) & 7];
     uint8_t threshold = thresholds[x];
-    if (patTop < threshold && y1 < Display::H) display.drawPixel(x, y1, color);
-    if (patBottom < threshold && y2 < Display::H) display.drawPixel(x, y2, color);
+    if (patTop < threshold && y1 < Display::H) oled->drawPixel(x, y1, color);
+    if (patBottom < threshold && y2 < Display::H) oled->drawPixel(x, y2, color);
   }
 }
 
@@ -3009,7 +3010,7 @@ void drawFog(uint32_t time, uint8_t amt, bool bypass=false) {
         h = (h ^ (h >> 13)) * 1274126177;
         if (((h ^ (h >> 16)) & 0xFF) < dens + layer * 8) {
           uint8_t pat = bayer[(py + slow / 250) & 7][(px + slow / 350) & 7];
-          if (pat < 55) display.drawPixel(dx, dy, color);
+          if (pat < 55) oled->drawPixel(dx, dy, color);
         }
       }
     }
@@ -3028,7 +3029,7 @@ void drawSun(uint32_t time, uint8_t amt, bool bypass=false) {
       uint8_t rx = sx + animCos(ang) * len * j / len;
       uint8_t ry = sy + animSin(ang) * len * j / len;
       uint8_t pat = bayer[(ry + time/300) & 7][(rx + time/400) & 7];
-      if (pat < 15 + amt/15 && rx < Display::W && ry < Display::H) display.drawPixel(rx, ry, color);
+      if (pat < 15 + amt/15 && rx < Display::W && ry < Display::H) oled->drawPixel(rx, ry, color);
     }
   }
   for (int8_t dy=-2; dy<=2; dy++) {
@@ -3036,7 +3037,7 @@ void drawSun(uint32_t time, uint8_t amt, bool bypass=false) {
       if (dx*dx + dy*dy <= 4) {
         uint8_t px = sx+dx, py = sy+dy;
         uint8_t pat = bayer[(py + time/200) & 7][(px + time/250) & 7];
-        if (pat < 40 + amt/12 && px < Display::W && py < Display::H) display.drawPixel(px, py, color);
+        if (pat < 40 + amt/12 && px < Display::W && py < Display::H) oled->drawPixel(px, py, color);
       }
     }
   }
@@ -3054,7 +3055,7 @@ void drawLightning(bool bypass) {
   for (uint8_t i = 0; i < 4; i++) {
     int16_t nx = constrain((int16_t)(x + random(-4, 5)), (int16_t)0, (int16_t)(Display::W - 1));
     int16_t ny = y + 4;
-    display.drawLine(x, y, nx, ny, color);
+    oled->drawLine(x, y, nx, ny, color);
     x = nx; y = ny;
   }
 }
@@ -3075,7 +3076,7 @@ void drawRain(uint32_t time, uint8_t amt, bool bypass=false) {
       uint8_t py2 = (py + j*2 + i*3) % 18;
       if (py2 < 16 && px < Display::W) {
         uint8_t pat = bayer[(py2 + fast/15) & 7][(px + fast/25) & 7];
-        if (pat < 70 + amt/6) display.drawPixel(px, py2, color);
+        if (pat < 70 + amt/6) oled->drawPixel(px, py2, color);
       }
     }
   }
@@ -3085,8 +3086,8 @@ void drawRain(uint32_t time, uint8_t amt, bool bypass=false) {
       uint8_t sx = (fast / 30 + i*23) % Display::W;
       uint8_t pat = bayer[(15 + fast/25) & 7][(sx + fast/35) & 7];
       if (pat < 45 + amt/8 && sx < Display::W) {
-        display.drawPixel(sx, 15, color);
-        if (pat < 30 && sx+1 < Display::W) display.drawPixel(sx+1, 15, color);
+        oled->drawPixel(sx, 15, color);
+        if (pat < 30 && sx+1 < Display::W) oled->drawPixel(sx+1, 15, color);
       }
     }
   }
@@ -3109,8 +3110,8 @@ void drawSnow(uint32_t time, uint8_t amt, bool bypass=false) {
     uint8_t py = ((fall / fallSpeed) + i*13 + r2) % 18;
     uint8_t pat = bayer[(py + fall/80) & 7][(px + fall/90) & 7];
     if (pat < 55 + amt/4) {
-      display.drawPixel(px, py, color);
-      if (amt > 60 && pat < 15) display.drawPixel(px+1, py, color);
+      oled->drawPixel(px, py, color);
+      if (amt > 60 && pat < 15) oled->drawPixel(px+1, py, color);
     }
   }
 }
@@ -3132,7 +3133,7 @@ void drawTwister(uint32_t time, uint8_t amt, bool bypass=false) {
       int16_t px = cx + bend + (int16_t)(animCos(a) * r);
       if (px < 0 || px >= Display::W) continue;
       bool front = animSin(a) > 0;
-      if (front || bayer[y & 7][px & 7] < 24) display.drawPixel(px, y, color);
+      if (front || bayer[y & 7][px & 7] < 24) oled->drawPixel(px, y, color);
     }
   }
   uint32_t since = millis() - state.twstHitTime;
@@ -3142,7 +3143,7 @@ void drawTwister(uint32_t time, uint8_t amt, bool bypass=false) {
       float a = i * 1.047f + (state.twstHitTime % 7);
       int16_t px = cx + (int16_t)(animCos(a) * d * 1.6f);
       int16_t py = 8 + (int16_t)(animSin(a) * d * 0.5f);
-      if (px >= 0 && px < Display::W && py >= 0 && py < 17) display.drawPixel(px, py, color);
+      if (px >= 0 && px < Display::W && py >= 0 && py < 17) oled->drawPixel(px, py, color);
     }
   }
 }
@@ -3158,6 +3159,14 @@ void drawWeather(uint32_t time, uint8_t amt, bool bypass=false) {
   }
 }
 
+// Move the freshly painted weather band down by one SSD1306 page.
+void placeWeatherBand(bool inverted) {
+  if (Display::H == 32) return;
+  uint8_t* frame = oled->getBuffer();
+  memmove(frame + Display::W, frame, Display::W * 4);
+  memset(frame, inverted ? 0xff : 0, Display::W);
+}
+
 // ----- Колонки -----
 // Значок ноты 5×6 — у канала включён Seq Trig.
 const uint8_t noteIcon[6] = {0b00110, 0b00101, 0b00100, 0b00100, 0b11100, 0b11100};
@@ -3169,22 +3178,22 @@ void drawChannelColumn(uint8_t x, uint8_t ch, bool seqTrig, bool selected, bool 
   uint16_t fg = bypass ? SSD1306_BLACK : SSD1306_WHITE;
   if (g_fillBackground) {
     uint16_t bg = bypass ? SSD1306_WHITE : SSD1306_BLACK;
-    display.fillRect(x, my, cw, mh, bg);
+    oled->fillRect(x, my, cw, mh, bg);
   }
   if (selected) drawCornerCursor(x, my, cw, mh, fg);
   // Без паддинга — getTextBounds должен мерить реально видимую ширину,
   // иначе центрирование съезжает.
   char txt[4];
   if (ch == CH_NONE) strcpy(txt, "NO"); else sprintf(txt, "%u", ch);
-  display.setTextSize(1); display.setTextColor(fg);
+  oled->setTextSize(1); oled->setTextColor(fg);
   int16_t x1,y1; uint16_t w,h;
-  display.getTextBounds(txt, 0, 0, &x1, &y1, &w, &h);
-  display.setCursor(x + (cw-w)/2, my + (mh-h)/2 + 1);
-  display.print(txt);
+  oled->getTextBounds(txt, 0, 0, &x1, &y1, &w, &h);
+  oled->setCursor(x + (cw-w)/2, my + (mh-h)/2 + 1);
+  oled->print(txt);
   if (seqTrig && ch != CH_NONE) {
     for (uint8_t r = 0; r < 6; r++)
       for (uint8_t c = 0; c < 5; c++)
-        if (noteIcon[r] & (0x10 >> c)) display.drawPixel(x + cw - 8 + c, my + 3 + r, fg);
+        if (noteIcon[r] & (0x10 >> c)) oled->drawPixel(x + cw - 8 + c, my + 3 + r, fg);
   }
 }
 
@@ -3194,17 +3203,17 @@ void drawColumn(uint8_t x, uint8_t val, bool selected, uint32_t time, uint8_t am
   const uint8_t cw=Display::COL_W, my=Display::METER_Y, mh=Display::METER_H;
   uint16_t bg = bypass ? SSD1306_WHITE : SSD1306_BLACK;
   uint16_t fg = bypass ? SSD1306_BLACK : SSD1306_WHITE;
-  if (g_fillBackground) display.fillRect(x, my, cw, mh, bg);
+  if (g_fillBackground) oled->fillRect(x, my, cw, mh, bg);
   uint8_t fillPct = map(val, 0, 127, 0, 100);
   if (fillPct > 0) drawDitherFill(x+1, my+1, cw-2, mh-2, fillPct, time, amt, bypass);
   if (selected) drawCornerCursor(x, my, cw, mh, fg);
   char txt[4]; sprintf(txt, "%d", val);
-  display.setTextSize(1);
+  oled->setTextSize(1);
   bool inv = fillPct > 50;
   uint16_t textColor = inv ? bg : fg;
   uint16_t outlineColor = inv ? fg : bg;
   int16_t x1,y1; uint16_t w,h;
-  display.getTextBounds(txt, 0, 0, &x1, &y1, &w, &h);
+  oled->getTextBounds(txt, 0, 0, &x1, &y1, &w, &h);
   drawTextWithOutline(x + (cw-w)/2, my + (mh-h)/2 + 1, txt, textColor, outlineColor);
   if (isFrozen) {
     uint32_t elapsed = millis() - state.iceEffectTime;
@@ -3214,7 +3223,7 @@ void drawColumn(uint8_t x, uint8_t val, bool selected, uint32_t time, uint8_t am
       for (uint8_t dx=0; dx<cw; dx++) {
         if (dx==0 || dx==cw-1 || dy==0 || dy==mh-1) {
           uint8_t pat = bayer[(dy + millis()/100) & 7][(dx + millis()/150) & 7];
-          if (pat < (uint8_t)(iceIntensity / 4)) display.drawPixel(x+dx, my+dy, iceColor);
+          if (pat < (uint8_t)(iceIntensity / 4)) oled->drawPixel(x+dx, my+dy, iceColor);
         }
       }
     }
@@ -3225,16 +3234,16 @@ void drawColumnText(uint8_t x, uint8_t val, const char* text, bool selected, uin
   const uint8_t cw=Display::COL_W, my=Display::METER_Y, mh=Display::METER_H;
   uint16_t bg = bypass ? SSD1306_WHITE : SSD1306_BLACK;
   uint16_t fg = bypass ? SSD1306_BLACK : SSD1306_WHITE;
-  if (g_fillBackground) display.fillRect(x, my, cw, mh, bg);
+  if (g_fillBackground) oled->fillRect(x, my, cw, mh, bg);
   uint8_t fillPct = map(val, 0, 127, 0, 100);
   if (fillPct > 0) drawDitherFill(x+1, my+1, cw-2, mh-2, fillPct, time, amt, bypass);
   if (selected) drawCornerCursor(x, my, cw, mh, fg);
-  display.setTextSize(1);
+  oled->setTextSize(1);
   bool inv = fillPct > 50;
   uint16_t textColor = inv ? bg : fg;
   uint16_t outlineColor = inv ? fg : bg;
   int16_t x1,y1; uint16_t w,h;
-  display.getTextBounds(text, 0, 0, &x1, &y1, &w, &h);
+  oled->getTextBounds(text, 0, 0, &x1, &y1, &w, &h);
   drawTextWithOutline(x + (cw-w)/2, my + (mh-h)/2 + 1, text, textColor, outlineColor);
   if (isFrozen) {
     uint32_t elapsed = millis() - state.iceEffectTime;
@@ -3244,7 +3253,7 @@ void drawColumnText(uint8_t x, uint8_t val, const char* text, bool selected, uin
       for (uint8_t dx=0; dx<cw; dx++) {
         if (dx==0 || dx==cw-1 || dy==0 || dy==mh-1) {
           uint8_t pat = bayer[(dy + millis()/100) & 7][(dx + millis()/150) & 7];
-          if (pat < (uint8_t)(iceIntensity / 4)) display.drawPixel(x+dx, my+dy, iceColor);
+          if (pat < (uint8_t)(iceIntensity / 4)) oled->drawPixel(x+dx, my+dy, iceColor);
         }
       }
     }
@@ -3255,11 +3264,11 @@ void drawColumnMode(uint8_t x, const char* text, bool selected, uint32_t time, b
   const uint8_t cw=Display::COL_W, my=Display::METER_Y, mh=Display::METER_H;
   uint16_t fg = bypass ? SSD1306_BLACK : SSD1306_WHITE;
   if (selected) drawCornerCursor(x, my, cw, mh, fg);
-  display.setTextSize(1); display.setTextColor(fg);
+  oled->setTextSize(1); oled->setTextColor(fg);
   int16_t x1,y1; uint16_t w,h;
-  display.getTextBounds(text, 0, 0, &x1, &y1, &w, &h);
-  display.setCursor(x + (cw-w)/2, my + (mh-h)/2 + 1);
-  display.print(text);
+  oled->getTextBounds(text, 0, 0, &x1, &y1, &w, &h);
+  oled->setCursor(x + (cw-w)/2, my + (mh-h)/2 + 1);
+  oled->print(text);
   if (isFrozen) {
     uint32_t elapsed = millis() - state.iceEffectTime;
     uint8_t iceIntensity = (elapsed < 1000) ? map(elapsed % 200, 0, 200, 200, 50) : 200;
@@ -3268,7 +3277,7 @@ void drawColumnMode(uint8_t x, const char* text, bool selected, uint32_t time, b
       for (uint8_t dx=0; dx<cw; dx++) {
         if (dx==0 || dx==cw-1 || dy==0 || dy==mh-1) {
           uint8_t pat = bayer[(dy + millis()/100) & 7][(dx + millis()/150) & 7];
-          if (pat < (uint8_t)(iceIntensity / 4)) display.drawPixel(x+dx, my+dy, iceColor);
+          if (pat < (uint8_t)(iceIntensity / 4)) oled->drawPixel(x+dx, my+dy, iceColor);
         }
       }
     }
@@ -3279,15 +3288,15 @@ void drawColumnYesNo(uint8_t x, bool stateVal, bool selected, uint32_t time, uin
   const uint8_t cw=Display::COL_W, my=Display::METER_Y, mh=Display::METER_H;
   uint16_t bg = bypass ? SSD1306_WHITE : SSD1306_BLACK;
   uint16_t fg = bypass ? SSD1306_BLACK : SSD1306_WHITE;
-  if (g_fillBackground) display.fillRect(x, my, cw, mh, bg);
+  if (g_fillBackground) oled->fillRect(x, my, cw, mh, bg);
   if (stateVal) drawDitherFill(x+1, my+1, cw-2, mh-2, 100, time, amt, bypass);
   if (selected) drawCornerCursor(x, my, cw, mh, fg);
   const char* txt = stateVal ? "YES" : "NO";
-  display.setTextSize(1);
+  oled->setTextSize(1);
   uint16_t textColor = stateVal ? bg : fg;
   uint16_t outlineColor = stateVal ? fg : bg;
   int16_t x1,y1; uint16_t w,h;
-  display.getTextBounds(txt, 0, 0, &x1, &y1, &w, &h);
+  oled->getTextBounds(txt, 0, 0, &x1, &y1, &w, &h);
   drawTextWithOutline(x + (cw-w)/2, my + (mh-h)/2 + 1, txt, textColor, outlineColor);
   if (isFrozen) {
     uint32_t elapsed = millis() - state.iceEffectTime;
@@ -3297,7 +3306,7 @@ void drawColumnYesNo(uint8_t x, bool stateVal, bool selected, uint32_t time, uin
       for (uint8_t dx=0; dx<cw; dx++) {
         if (dx==0 || dx==cw-1 || dy==0 || dy==mh-1) {
           uint8_t pat = bayer[(dy + millis()/100) & 7][(dx + millis()/150) & 7];
-          if (pat < (uint8_t)(iceIntensity / 4)) display.drawPixel(x+dx, my+dy, iceColor);
+          if (pat < (uint8_t)(iceIntensity / 4)) oled->drawPixel(x+dx, my+dy, iceColor);
         }
       }
     }
@@ -3329,13 +3338,13 @@ void drawSailboat(uint8_t x, uint8_t y, uint32_t time, uint8_t amt, bool bypass=
         uint8_t px = x + c, py = y + r + (r>=8 ? off : 0);
         if (px < Display::W && py < Display::H) {
           uint8_t pat = bayer[(py + time/100) & 7][(px + time/50) & 7];
-          if (pat < 56 || amt > 80) display.drawPixel(px, py, color);
+          if (pat < 56 || amt > 80) oled->drawPixel(px, py, color);
         }
       }
     }
   }
   if (amt > 60 && random(0,100) < ((amt-60)/40.0f)*30) {
-    if (x+3 < Display::W) { display.drawPixel(x+3, y, color); if (random(0,100)<50 && x+4<Display::W) display.drawPixel(x+4, y, color); }
+    if (x+3 < Display::W) { oled->drawPixel(x+3, y, color); if (random(0,100)<50 && x+4<Display::W) oled->drawPixel(x+4, y, color); }
   }
 }
 
@@ -3352,6 +3361,19 @@ const char* paramNames[4][4] = {
 uint8_t drawHeader(Page page, uint8_t sel, bool bypass=false) {
   uint16_t fg = bypass ? SSD1306_BLACK : SSD1306_WHITE;
   uint16_t bg = bypass ? SSD1306_WHITE : SSD1306_BLACK;
+  if (Display::H == 64) {
+    const int bpm = externalClockActive() && state.bpm > 1 ? int(state.bpm + 0.5f) : state.sequencerBPM;
+    char tempo[12];
+    snprintf(tempo, sizeof(tempo), "%d", bpm);
+    int tx = Display::W - 6 * strlen(tempo);
+    drawTextWithOutline(tx, 0, tempo, fg, bg);
+    if (state.sequencerRunning) oled->fillTriangle(tx-7, 0, tx-7, 6, tx-4, 3, fg);
+    else oled->drawFastVLine(tx-6, 0, 7, fg);
+    if (page == Page::SEQUENCER) {
+      drawTextWithOutline(0, 0, "SEQUENCER", fg, bg);
+      return 54;
+    }
+  }
   if (state.bypassMode == BypassMode::FREEZE && page != Page::SEQUENCER) {
     drawTextWithOutline(2, 2, "FROZEN", fg, bg);
     return 40;
@@ -3364,7 +3386,7 @@ uint8_t drawHeader(Page page, uint8_t sel, bool bypass=false) {
     return 40;
   }
   uint8_t idx = (uint8_t)page;
-  const char* pName = pageNames[idx];
+  const char* pName = (Display::H == 64 && page == Page::MAIN) ? "MAIN" : pageNames[idx];
   const char* param;
   if (page == Page::STORM && state.subPageStorm == 1) {
     static const char* fogSubParams[4]  = {"TYPE","SHAPE","PHAS","GLIDE"};
@@ -3398,6 +3420,7 @@ uint8_t drawHeader(Page page, uint8_t sel, bool bypass=false) {
   }
   drawTextWithOutline(x, y, buf, fg, bg);
   x += strlen(buf)*6 + 2;
+  if (Display::H == 64) return (uint8_t)x;
   // Позиция "S" считается относительно stateX/pageX ниже, чтобы не
   // пересекаться со счётчиком страниц "N/4".
   bool showSub = (page == Page::MAIN && state.subPageMain == 1) ||
@@ -3435,10 +3458,10 @@ void drawRollLamp(uint8_t x, uint8_t y, uint16_t fg, uint32_t hitUs, uint8_t pha
   if (frameUs < 10000) frameUs = 10000;
   if (frameUs > 60000) frameUs = 60000;
   flip ^= 1;
-  display.drawRect(x, y, 7, 7, fg);
+  oled->drawRect(x, y, 7, 7, fg);
   if (killed) {   // kill: лампа перечёркнута, ударов нет
-    display.drawLine(x + 1, y + 1, x + 5, y + 5, fg);
-    display.drawLine(x + 5, y + 1, x + 1, y + 5, fg);
+    oled->drawLine(x + 1, y + 1, x + 5, y + 5, fg);
+    oled->drawLine(x + 5, y + 1, x + 1, y + 5, fg);
     return;
   }
   if (!playing || hitUs == 0) return;
@@ -3457,7 +3480,7 @@ void drawRollLamp(uint8_t x, uint8_t y, uint16_t fg, uint32_t hitUs, uint8_t pha
       } else {
         on = (dx + dy + flip) & 1;
       }
-      if (on) display.drawPixel(x + 1 + dx, y + 1 + dy, fg);
+      if (on) oled->drawPixel(x + 1 + dx, y + 1 + dy, fg);
     }
   }
 }
@@ -3472,19 +3495,19 @@ void drawRollOverlay(bool bypass) {
   uint16_t fg = bypass ? SSD1306_BLACK : SSD1306_WHITE;
   uint16_t bg = bypass ? SSD1306_WHITE : SSD1306_BLACK;
   const uint8_t bx = 3, by = 3, bw = Display::W - 6, bh = 26;
-  display.fillRect(bx - 1, by - 1, bw + 2, bh + 2, bg);
-  display.drawRect(bx, by, bw, bh, fg);
-  display.setTextSize(1);
-  display.setTextColor(fg);
-  display.setCursor(bx + 4, by + 2);
-  display.print("Freeze Roll");
+  oled->fillRect(bx - 1, by - 1, bw + 2, bh + 2, bg);
+  oled->drawRect(bx, by, bw, bh, fg);
+  oled->setTextSize(1);
+  oled->setTextColor(fg);
+  oled->setCursor(bx + 4, by + 2);
+  oled->print("Freeze Roll");
   int16_t x1, y1; uint16_t w, h;
-  display.getTextBounds("Freeze Roll", 0, 0, &x1, &y1, &w, &h);
+  oled->getTextBounds("Freeze Roll", 0, 0, &x1, &y1, &w, &h);
   const uint8_t lampX = bx + 4 + w + 2;
   if (rollStepEmpty()) {
-    display.getTextBounds("EMPTY", 0, 0, &x1, &y1, &w, &h);
-    display.setCursor(bx + (bw - w) / 2, by + 12);
-    display.print("EMPTY");
+    oled->getTextBounds("EMPTY", 0, 0, &x1, &y1, &w, &h);
+    oled->setCursor(bx + (bw - w) / 2, by + 12);
+    oled->print("EMPTY");
     return;
   }
   uint8_t eff = rollEffectiveIndex();
@@ -3515,22 +3538,22 @@ void drawRollOverlay(bool bypass) {
                rollPosQ() / q, playing, killed);
   if (killed) {
     // KILL вместо размера — инвертированной плашкой.
-    display.getTextBounds("KILL", 0, 0, &x1, &y1, &w, &h);
+    oled->getTextBounds("KILL", 0, 0, &x1, &y1, &w, &h);
     int16_t kx = bx + bw - 4 - w;
-    display.fillRect(kx - 2, by + 1, w + 3, 9, fg);
-    display.setTextColor(bg);
-    display.setCursor(kx, by + 2);
-    display.print("KILL");
-    display.setTextColor(fg);
+    oled->fillRect(kx - 2, by + 1, w + 3, 9, fg);
+    oled->setTextColor(bg);
+    oled->setCursor(kx, by + 2);
+    oled->print("KILL");
+    oled->setTextColor(fg);
   } else {
-    display.getTextBounds(rollNames[eff], 0, 0, &x1, &y1, &w, &h);
-    display.setCursor(bx + bw - 4 - w, by + 2);
-    display.print(rollNames[eff]);
+    oled->getTextBounds(rollNames[eff], 0, 0, &x1, &y1, &w, &h);
+    oled->setCursor(bx + bw - 4 - w, by + 2);
+    oled->print(rollNames[eff]);
   }
 
   const int16_t barX = bx + 5, barW = 112, top = by + 10, A = 7, bot = top + A - 1;
   auto levelX = [&](float l) -> int16_t { return barX + (int16_t)((l + 0.5f) * barW / 6.0f + 0.5f); };
-  for (int16_t x = barX; x < barX + barW; x += 2) display.drawPixel(x, bot + 1, fg);
+  for (int16_t x = barX; x < barX + barW; x += 2) oled->drawPixel(x, bot + 1, fg);
   int16_t fx = levelX(lvl);
   if (playing) {
     uint32_t curSlot = total / qU;
@@ -3544,38 +3567,38 @@ void drawRollOverlay(bool bypass) {
       uint32_t l = ((base + BEAT_U - off) % qU) * 256 / qU;   // 0..255 внутри удара
       uint32_t e = state.gateMode ? (l < 128 ? 255 - 2 * l : 0) : 255 - l;
       uint8_t hgt = (e * A + 127) / 255;
-      if (hgt) display.drawFastVLine(x, bot - hgt + 1, hgt, fg);
+      if (hgt) oled->drawFastVLine(x, bot - hgt + 1, hgt, fg);
     }
   }
   if (killed) {
-    for (int16_t yy = top - 1; yy <= bot + 1; yy += 2) display.drawPixel(fx + 1, yy, fg);
+    for (int16_t yy = top - 1; yy <= bot + 1; yy += 2) oled->drawPixel(fx + 1, yy, fg);
   } else {
-    display.drawFastVLine(fx + 1, top - 1, A + 2, fg);
+    oled->drawFastVLine(fx + 1, top - 1, A + 2, fg);
   }
 
   // Шкала: подписи по центру своих ступеней, справа налево без наложений.
   int16_t lx[ROLL_STEPS];
   uint16_t lw[ROLL_STEPS];
   for (int8_t i = ROLL_STEPS - 1; i >= 0; i--) {
-    display.getTextBounds(rollLabels[i], 0, 0, &x1, &y1, &lw[i], &h);
+    oled->getTextBounds(rollLabels[i], 0, 0, &x1, &y1, &lw[i], &h);
     lx[i] = (i == ROLL_STEPS - 1) ? bx + bw - 4 - lw[i] : levelX(i) - lw[i] / 2;
     if (i < ROLL_STEPS - 1 && lx[i] > lx[i + 1] - (int16_t)lw[i] - 2) lx[i] = lx[i + 1] - lw[i] - 2;
-    display.drawPixel(levelX(i), bot + 1, fg);
+    oled->drawPixel(levelX(i), bot + 1, fg);
   }
   uint8_t maxIdx = rollMaxIndex();
   for (uint8_t i = 0; i < ROLL_STEPS; i++) {
     if (i == eff) {
-      display.fillRect(lx[i] - 1, bot + 2, lw[i] + 1, 7, fg);
-      display.setTextColor(bg);
+      oled->fillRect(lx[i] - 1, bot + 2, lw[i] + 1, 7, fg);
+      oled->setTextColor(bg);
     } else {
-      display.setTextColor(fg);
+      oled->setTextColor(fg);
     }
-    display.setCursor(lx[i], bot + 2);
-    display.print(rollLabels[i]);
+    oled->setCursor(lx[i], bot + 2);
+    oled->print(rollLabels[i]);
     if (i > maxIdx) {  // недоступна сейчас — убрать каждый второй пиксель подписи
       for (int16_t yy = bot + 2; yy < bot + 9; yy++)
         for (int16_t xx = lx[i]; xx < lx[i] + (int16_t)lw[i]; xx++)
-          if ((xx + yy) & 1) display.drawPixel(xx, yy, bg);
+          if ((xx + yy) & 1) oled->drawPixel(xx, yy, bg);
     }
   }
 }
@@ -3583,7 +3606,7 @@ void drawRollOverlay(bool bypass) {
 // Конец кадра любой страницы: поверх всего — окно Freeze Roll, затем отправка на экран.
 void finishFrame(bool bypass) {
   if (state.rollActive) drawRollOverlay(bypass);
-  display.flush();
+  oled->flush();
 }
 
 // TAP держат дольше 200 мс — колонки показывают своё второе значение (номер CC, свинг).
@@ -3595,13 +3618,14 @@ bool tapLayerShown() {
 void drawMain(bool bypass) {
   g_fillBackground = false;
   uint16_t bg = bypass ? SSD1306_WHITE : SSD1306_BLACK;
-  display.fillScreen(bg);
+  oled->fillScreen(bg);
   uint32_t animTime = getAnimTime();
   uint8_t amt = state.chaos;
   drawSeaLines(animTime, amt, bypass);
   drawWeather(animTime, amt, bypass);
+  placeWeatherBand(bypass);
   uint8_t hx = drawHeader(Page::MAIN, state.selectedParam, bypass);
-  drawSailboat(hx > 64 ? hx : 64, 0, animTime, amt, bypass);
+  drawSailboat(Display::H == 64 ? 45 : (hx > 64 ? hx : 64), Display::H == 64 ? 23 : 0, animTime, amt, bypass);
   if (state.subPageMain == 0) {
     // Пока зажат TAP, энкодер правит номер CC — колонки подписаны номерами, а не значениями.
     bool showCC = tapLayerShown();
@@ -3618,22 +3642,22 @@ void drawMain(bool bypass) {
       uint8_t x = i*32;
       uint16_t fg = bypass ? SSD1306_BLACK : SSD1306_WHITE;
       uint16_t bg2 = bypass ? SSD1306_WHITE : SSD1306_BLACK;
-      if (state.selectedParam == i) display.fillRect(x, Display::METER_Y, Display::COL_W, Display::METER_H, fg);
-      else display.fillRect(x, Display::METER_Y, Display::COL_W, Display::METER_H, bg2);
-      display.setTextSize(1);
-      display.setTextColor(state.selectedParam == i ? bg2 : fg);
-      display.setCursor(x+2, Display::METER_Y+2); display.print("mi");
-      display.setCursor(x+2, Display::METER_Y+Display::METER_H-10); display.print("ma");
+      if (state.selectedParam == i) oled->fillRect(x, Display::METER_Y, Display::COL_W, Display::METER_H, fg);
+      else oled->fillRect(x, Display::METER_Y, Display::COL_W, Display::METER_H, bg2);
+      oled->setTextSize(1);
+      oled->setTextColor(state.selectedParam == i ? bg2 : fg);
+      oled->setCursor(x+2, Display::METER_Y+2); oled->print("mi");
+      oled->setCursor(x+2, Display::METER_Y+Display::METER_H-10); oled->print("ma");
       char buf[4]; sprintf(buf, "%3d", state.params[i].min);
-      display.setCursor(x+14, Display::METER_Y+2); display.print(buf);
+      oled->setCursor(x+14, Display::METER_Y+2); oled->print(buf);
       sprintf(buf, "%3d", state.params[i].max);
-      display.setCursor(x+14, Display::METER_Y+Display::METER_H-10); display.print(buf);
+      oled->setCursor(x+14, Display::METER_Y+Display::METER_H-10); oled->print(buf);
       if (state.selectedParam == i) {
         // Подчёркнуто то, что правит энкодер: без TAP — min, с TAP — max. Цветом текста:
         // прежняя рамка цвета заливки была не видна и только стирала пиксели цифр.
         bool editMax = (buttons[1].lastStable == LOW);
         uint8_t yy = editMax ? Display::METER_Y+Display::METER_H-10 : Display::METER_Y+2;
-        display.drawFastHLine(x+14, yy+7, 17, bg2);
+        oled->drawFastHLine(x+14, yy+7, 17, bg2);
       }
     }
   }
@@ -3649,35 +3673,36 @@ void drawMidiLearnBanner(bool bypass) {
   // Рамка на 2px больше в каждом измерении (по 1px на сторону),
   // центр остался на месте.
   const uint8_t bx = 7, by = 5, bw = Display::W - 14, bh = Display::H - 10;
-  display.fillRect(bx, by, bw, bh, bg);
-  display.drawRect(bx, by, bw, bh, fg);
-  display.setTextSize(1);
-  display.setTextColor(fg);
+  oled->fillRect(bx, by, bw, bh, bg);
+  oled->drawRect(bx, by, bw, bh, fg);
+  oled->setTextSize(1);
+  oled->setTextColor(fg);
   const char* line1 = "Waiting for";
   const char* line2 = "midi data";
   int16_t x1, y1; uint16_t w1, h1, w2, h2;
-  display.getTextBounds(line1, 0, 0, &x1, &y1, &w1, &h1);
-  display.getTextBounds(line2, 0, 0, &x1, &y1, &w2, &h2);
+  oled->getTextBounds(line1, 0, 0, &x1, &y1, &w1, &h1);
+  oled->getTextBounds(line2, 0, 0, &x1, &y1, &w2, &h2);
   // Обе строки центрируются как единый блок по вертикали.
   const uint8_t gap = 2;
   uint16_t blockH = h1 + gap + h2;
   int16_t textTop = by + ((int16_t)bh - (int16_t)blockH) / 2;
-  display.setCursor(bx + (bw - w1) / 2, textTop);
-  display.print(line1);
-  display.setCursor(bx + (bw - w2) / 2, textTop + h1 + gap);
-  display.print(line2);
+  oled->setCursor(bx + (bw - w1) / 2, textTop);
+  oled->print(line1);
+  oled->setCursor(bx + (bw - w2) / 2, textTop + h1 + gap);
+  oled->print(line2);
 }
 
 void drawCC(bool bypass) {
   g_fillBackground = false;
   uint16_t bg = bypass ? SSD1306_WHITE : SSD1306_BLACK;
-  display.fillScreen(bg);
+  oled->fillScreen(bg);
   uint32_t animTime = getAnimTime();
   uint8_t amt = state.chaos;
   drawSeaLines(animTime, amt, bypass);
   drawWeather(animTime, amt, bypass);
+  placeWeatherBand(bypass);
   uint8_t hx = drawHeader(Page::CC, state.selectedParam, bypass);
-  drawSailboat(hx > 64 ? hx : 64, 0, animTime, amt, bypass);
+  drawSailboat(Display::H == 64 ? 45 : (hx > 64 ? hx : 64), Display::H == 64 ? 23 : 0, animTime, amt, bypass);
   if (state.subPageCC == 0) {
     for (uint8_t i=0; i<NUM_PARAMS; i++)
       drawChannelColumn(i*32, state.params[i].ch, state.params[i].seqTrig, state.selectedParam==i, bypass);
@@ -3693,24 +3718,24 @@ void drawCC(bool bypass) {
       uint16_t fg = bypass ? SSD1306_BLACK : SSD1306_WHITE;
       uint16_t bg2 = bypass ? SSD1306_WHITE : SSD1306_BLACK;
       if (state.selectedParam == i) {
-        display.fillRect(x, Display::METER_Y, Display::COL_W, Display::METER_H, fg);
-        display.setTextColor(bg2);
+        oled->fillRect(x, Display::METER_Y, Display::COL_W, Display::METER_H, fg);
+        oled->setTextColor(bg2);
       } else {
-        display.fillRect(x, Display::METER_Y, Display::COL_W, Display::METER_H, bg2);
-        display.setTextColor(fg);
+        oled->fillRect(x, Display::METER_Y, Display::COL_W, Display::METER_H, bg2);
+        oled->setTextColor(fg);
       }
-      display.setTextSize(1);
+      oled->setTextSize(1);
       int16_t x1,y1; uint16_t w,h;
-      display.getTextBounds(labels[i], 0, 0, &x1, &y1, &w, &h);
+      oled->getTextBounds(labels[i], 0, 0, &x1, &y1, &w, &h);
       int labelX = x + (Display::COL_W - w) / 2;
       int labelY = Display::METER_Y + 1;
-      display.setCursor(labelX, labelY);
-      display.print(labels[i]);
-      display.getTextBounds(values[i], 0, 0, &x1, &y1, &w, &h);
+      oled->setCursor(labelX, labelY);
+      oled->print(labels[i]);
+      oled->getTextBounds(values[i], 0, 0, &x1, &y1, &w, &h);
       int valX = x + (Display::COL_W - w) / 2;
       int valY = Display::METER_Y + Display::METER_H - h - 1;
-      display.setCursor(valX, valY);
-      display.print(values[i]);
+      oled->setCursor(valX, valY);
+      oled->print(values[i]);
       if (state.selectedParam == i) {
         drawCornerCursor(x, Display::METER_Y, Display::COL_W, Display::METER_H, fg);
       }
@@ -3724,18 +3749,18 @@ void drawCC(bool bypass) {
 // боковая "веточка" примерно на середине. Число лучей визуально
 // передаёт число шагов евклидового секвенсора (FLAKE, 3..12).
 void drawSnowflakeSprite(int16_t cx, int16_t cy, uint8_t radius, uint8_t petals, uint16_t color) {
-  display.drawPixel(cx, cy, color);
+  oled->drawPixel(cx, cy, color);
   for (uint8_t i = 0; i < petals; i++) {
     float ang = (2.0f * 3.14159f * i) / petals - 3.14159f / 2.0f;
     float dx = cos(ang), dy = sin(ang);
     for (uint8_t r = 1; r <= radius; r++) {
-      display.drawPixel(cx + (int16_t)lroundf(dx * r), cy + (int16_t)lroundf(dy * r), color);
+      oled->drawPixel(cx + (int16_t)lroundf(dx * r), cy + (int16_t)lroundf(dy * r), color);
     }
     float branchR = radius * 0.55f;
     float bx = cx + dx * branchR, by = cy + dy * branchR;
     float perpX = -dy, perpY = dx;
-    display.drawPixel((int16_t)lroundf(bx + perpX), (int16_t)lroundf(by + perpY), color);
-    display.drawPixel((int16_t)lroundf(bx - perpX), (int16_t)lroundf(by - perpY), color);
+    oled->drawPixel((int16_t)lroundf(bx + perpX), (int16_t)lroundf(by + perpY), color);
+    oled->drawPixel((int16_t)lroundf(bx - perpX), (int16_t)lroundf(by - perpY), color);
   }
 }
 
@@ -3751,9 +3776,9 @@ void drawEchoRectSprite(int16_t cx, int16_t cy, uint8_t count, uint16_t color) {
   int16_t originX = cx - stackW / 2;
   int16_t originY = cy - stackH / 2;
   for (int8_t r = count; r >= 1; r--) {
-    display.drawRect(originX + r * step, originY + r * step, rw, rh, color);
+    oled->drawRect(originX + r * step, originY + r * step, rw, rh, color);
   }
-  display.fillRect(originX, originY, rw, rh, color);
+  oled->fillRect(originX, originY, rw, rh, color);
 }
 
 // Пиктограмма DEBR: точка удара в центре и count осколков (0..8) вокруг неё, на разном
@@ -3762,31 +3787,32 @@ void drawDebrisSprite(int16_t cx, int16_t cy, uint8_t count, uint16_t color) {
   static const int8_t pts[TWST_MAX_DEBR][2] = {
     {-5, -2}, {5, 1}, {-2, 3}, {3, -3}, {-7, 2}, {8, -2}, {1, 4}, {-4, -4}
   };
-  display.fillRect(cx - 1, cy - 1, 2, 2, color);
+  oled->fillRect(cx - 1, cy - 1, 2, 2, color);
   for (uint8_t i = 0; i < count && i < TWST_MAX_DEBR; i++)
-    display.drawPixel(cx + pts[i][0], cy + pts[i][1], color);
+    oled->drawPixel(cx + pts[i][0], cy + pts[i][1], color);
 }
 
 // Пиктограмма DRIP: круги на воде. Точка падения капли в центре,
 // плюс кольца — число колец растёт вместе со значением (0..127).
 void drawRippleSprite(int16_t cx, int16_t cy, uint8_t value, uint16_t color) {
-  display.fillCircle(cx, cy, 1, color);
+  oled->fillCircle(cx, cy, 1, color);
   uint8_t rings = map(value, 0, 127, 0, 4);
   for (uint8_t r = 1; r <= rings; r++) {
-    display.drawCircle(cx, cy, r * 2 + 1, color);
+    oled->drawCircle(cx, cy, r * 2 + 1, color);
   }
 }
 
 void drawStorm(bool bypass) {
   g_fillBackground = false;
   uint16_t bg = bypass ? SSD1306_WHITE : SSD1306_BLACK;
-  display.fillScreen(bg);
+  oled->fillScreen(bg);
   uint32_t animTime = getAnimTime();
   uint8_t amt = state.chaos;
   drawSeaLines(animTime, amt, bypass);
   drawWeather(animTime, amt, bypass);
+  placeWeatherBand(bypass);
   uint8_t hx = drawHeader(Page::STORM, state.selectedParam, bypass);
-  drawSailboat(hx > 64 ? hx : 64, 0, animTime, amt, bypass);
+  drawSailboat(Display::H == 64 ? 45 : (hx > 64 ? hx : 64), Display::H == 64 ? 23 : 0, animTime, amt, bypass);
   drawColumn(0, map(state.chaos, 0, 100, 0, 127), state.selectedParam==0, animTime, amt, bypass, state.frozenAmt);
   uint8_t interval = waveIntervals[state.waveIntervalIndex];
   uint32_t currentPos = state.midiTicks % interval;
@@ -3812,13 +3838,14 @@ void drawStorm(bool bypass) {
 void drawStormSubpage(bool bypass) {
   g_fillBackground = false;
   uint16_t bg = bypass ? SSD1306_WHITE : SSD1306_BLACK;
-  display.fillScreen(bg);
+  oled->fillScreen(bg);
   uint32_t animTime = getAnimTime();
   uint8_t amt = state.chaos;
   drawSeaLines(animTime, amt, bypass);
   drawWeather(animTime, amt, bypass);
+  placeWeatherBand(bypass);
   uint8_t hx = drawHeader(Page::STORM, state.selectedParam, bypass);
-  drawSailboat(hx > 64 ? hx : 64, 0, animTime, amt, bypass);
+  drawSailboat(Display::H == 64 ? 45 : (hx > 64 ? hx : 64), Display::H == 64 ? 23 : 0, animTime, amt, bypass);
 
   if (state.weatherMode == WeatherMode::FOG) {
     // Унифицировано с SUN/SNOW/RAIN: выбранная колонка заливается
@@ -3830,13 +3857,13 @@ void drawStormSubpage(bool bypass) {
       uint16_t fg = bypass ? SSD1306_BLACK : SSD1306_WHITE;
       uint16_t bg2 = bypass ? SSD1306_WHITE : SSD1306_BLACK;
       if (state.selectedParam == i) {
-        display.fillRect(x, my, Display::COL_W, mh, fg);
-        display.setTextColor(bg2);
+        oled->fillRect(x, my, Display::COL_W, mh, fg);
+        oled->setTextColor(bg2);
       } else {
-        display.fillRect(x, my, Display::COL_W, mh, bg2);
-        display.setTextColor(fg);
+        oled->fillRect(x, my, Display::COL_W, mh, bg2);
+        oled->setTextColor(fg);
       }
-      display.setTextSize(1);
+      oled->setTextSize(1);
       uint16_t contentColor = (state.selectedParam == i) ? bg2 : fg;
       if (i == 0) {
         // Форма волны сама себя объясняет — подпись не нужна.
@@ -3846,23 +3873,23 @@ void drawStormSubpage(bool bypass) {
         char buf[5];
         sprintf(buf, "%d", (i == 1) ? state.lfoShape : state.lfoPhase);
         int16_t x1, y1; uint16_t w, h;
-        display.getTextBounds(lbl, 0, 0, &x1, &y1, &w, &h);
-        display.setCursor(x + (Display::COL_W - w) / 2, my + 1);
-        display.print(lbl);
-        display.getTextBounds(buf, 0, 0, &x1, &y1, &w, &h);
-        display.setCursor(x + (Display::COL_W - w) / 2, my + mh - h - 1);
-        display.print(buf);
+        oled->getTextBounds(lbl, 0, 0, &x1, &y1, &w, &h);
+        oled->setCursor(x + (Display::COL_W - w) / 2, my + 1);
+        oled->print(lbl);
+        oled->getTextBounds(buf, 0, 0, &x1, &y1, &w, &h);
+        oled->setCursor(x + (Display::COL_W - w) / 2, my + mh - h - 1);
+        oled->print(buf);
       } else if (i == 3) {
         const char* lbl = "GLIDE";
         char buf[4];
         sprintf(buf, "%d", state.lfoGlide);
         int16_t x1, y1; uint16_t w, h;
-        display.getTextBounds(lbl, 0, 0, &x1, &y1, &w, &h);
-        display.setCursor(x + (Display::COL_W - w) / 2, my + 1);
-        display.print(lbl);
-        display.getTextBounds(buf, 0, 0, &x1, &y1, &w, &h);
-        display.setCursor(x + (Display::COL_W - w) / 2, my + mh - h - 1);
-        display.print(buf);
+        oled->getTextBounds(lbl, 0, 0, &x1, &y1, &w, &h);
+        oled->setCursor(x + (Display::COL_W - w) / 2, my + 1);
+        oled->print(lbl);
+        oled->getTextBounds(buf, 0, 0, &x1, &y1, &w, &h);
+        oled->setCursor(x + (Display::COL_W - w) / 2, my + mh - h - 1);
+        oled->print(buf);
       }
       if (state.selectedParam == i) drawCornerCursor(x, my, Display::COL_W, mh, fg);
     }
@@ -3880,36 +3907,36 @@ void drawStormSubpage(bool bypass) {
       uint16_t fg = bypass ? SSD1306_BLACK : SSD1306_WHITE;
       uint16_t bg2 = bypass ? SSD1306_WHITE : SSD1306_BLACK;
       if (state.selectedParam == i) {
-        display.fillRect(x, my, Display::COL_W, mh, fg);
-        display.setTextColor(bg2);
+        oled->fillRect(x, my, Display::COL_W, mh, fg);
+        oled->setTextColor(bg2);
       } else {
-        display.fillRect(x, my, Display::COL_W, mh, bg2);
-        display.setTextColor(fg);
+        oled->fillRect(x, my, Display::COL_W, mh, bg2);
+        oled->setTextColor(fg);
       }
-      display.setTextSize(1);
+      oled->setTextSize(1);
       if (i == 0) {
         // RFLCT: вместо числа — пиктограмма из прямоугольников,
         // "убегающих" по диагонали как эхо-повторы (0..4 штуки).
         uint16_t iconColor = (state.selectedParam == i) ? bg2 : fg;
         int16_t x1, y1; uint16_t w, h;
-        display.getTextBounds(labels[0], 0, 0, &x1, &y1, &w, &h);
-        display.setCursor(x + (Display::COL_W - w) / 2, my + 1);
-        display.print(labels[0]);
+        oled->getTextBounds(labels[0], 0, 0, &x1, &y1, &w, &h);
+        oled->setCursor(x + (Display::COL_W - w) / 2, my + 1);
+        oled->print(labels[0]);
         int16_t cx = x + Display::COL_W / 2;
         int16_t cy = my + 1 + h + 1 + (mh - (h + 2)) / 2;
         drawEchoRectSprite(cx, cy, state.sunRflct, iconColor);
       } else {
         int16_t x1, y1; uint16_t w, h;
-        display.getTextBounds(labels[i], 0, 0, &x1, &y1, &w, &h);
+        oled->getTextBounds(labels[i], 0, 0, &x1, &y1, &w, &h);
         int labelX = x + (Display::COL_W - w) / 2;
         int labelY = my + 1;
-        display.setCursor(labelX, labelY);
-        display.print(labels[i]);
-        display.getTextBounds(values[i], 0, 0, &x1, &y1, &w, &h);
+        oled->setCursor(labelX, labelY);
+        oled->print(labels[i]);
+        oled->getTextBounds(values[i], 0, 0, &x1, &y1, &w, &h);
         int valX = x + (Display::COL_W - w) / 2;
         int valY = my + mh - h - 1;
-        display.setCursor(valX, valY);
-        display.print(values[i]);
+        oled->setCursor(valX, valY);
+        oled->print(values[i]);
       }
       if (state.selectedParam == i) {
         drawCornerCursor(x, my, Display::COL_W, mh, fg);
@@ -3930,33 +3957,33 @@ void drawStormSubpage(bool bypass) {
       uint16_t fg = bypass ? SSD1306_BLACK : SSD1306_WHITE;
       uint16_t bg2 = bypass ? SSD1306_WHITE : SSD1306_BLACK;
       if (state.selectedParam == i) {
-        display.fillRect(x, my, Display::COL_W, mh, fg);
-        display.setTextColor(bg2);
+        oled->fillRect(x, my, Display::COL_W, mh, fg);
+        oled->setTextColor(bg2);
       } else {
-        display.fillRect(x, my, Display::COL_W, mh, bg2);
-        display.setTextColor(fg);
+        oled->fillRect(x, my, Display::COL_W, mh, bg2);
+        oled->setTextColor(fg);
       }
-      display.setTextSize(1);
+      oled->setTextSize(1);
       uint16_t dotColor = (state.selectedParam == i) ? bg2 : fg;
 
       if (i == 0) {
         // FLAKE: одна снежинка, число лучей = число шагов секвенсора (3..12).
         int16_t x1, y1; uint16_t w, h;
-        display.getTextBounds(values[0], 0, 0, &x1, &y1, &w, &h);
+        oled->getTextBounds(values[0], 0, 0, &x1, &y1, &w, &h);
         uint8_t valueY = my + mh - h - 1;
         int16_t cx = x + Display::COL_W / 2;
         int16_t cy = my + 2 + (valueY - (my + 2)) / 2;
         drawSnowflakeSprite(cx, cy, 5, state.snowFlake, dotColor);
-        display.setCursor(x + (Display::COL_W - w) / 2, valueY);
-        display.print(values[0]);
+        oled->setCursor(x + (Display::COL_W - w) / 2, valueY);
+        oled->print(values[0]);
       } else {
         int16_t x1, y1; uint16_t w, h;
-        display.getTextBounds(labels[i], 0, 0, &x1, &y1, &w, &h);
-        display.setCursor(x + (Display::COL_W - w) / 2, my + 1);
-        display.print(labels[i]);
-        display.getTextBounds(values[i], 0, 0, &x1, &y1, &w, &h);
-        display.setCursor(x + (Display::COL_W - w) / 2, my + mh - h - 1);
-        display.print(values[i]);
+        oled->getTextBounds(labels[i], 0, 0, &x1, &y1, &w, &h);
+        oled->setCursor(x + (Display::COL_W - w) / 2, my + 1);
+        oled->print(labels[i]);
+        oled->getTextBounds(values[i], 0, 0, &x1, &y1, &w, &h);
+        oled->setCursor(x + (Display::COL_W - w) / 2, my + mh - h - 1);
+        oled->print(values[i]);
       }
       if (state.selectedParam == i) drawCornerCursor(x, my, Display::COL_W, mh, fg);
     }
@@ -3973,21 +4000,21 @@ void drawStormSubpage(bool bypass) {
       uint16_t fg = bypass ? SSD1306_BLACK : SSD1306_WHITE;
       uint16_t bg2 = bypass ? SSD1306_WHITE : SSD1306_BLACK;
       if (state.selectedParam == i) {
-        display.fillRect(x, my, Display::COL_W, mh, fg);
-        display.setTextColor(bg2);
+        oled->fillRect(x, my, Display::COL_W, mh, fg);
+        oled->setTextColor(bg2);
       } else {
-        display.fillRect(x, my, Display::COL_W, mh, bg2);
-        display.setTextColor(fg);
+        oled->fillRect(x, my, Display::COL_W, mh, bg2);
+        oled->setTextColor(fg);
       }
-      display.setTextSize(1);
+      oled->setTextSize(1);
       if (i == 0) {
         // DRIP: вместо числового бара — круги на воде (рябь), число
         // колец растёт вместе со значением.
         uint16_t iconColor = (state.selectedParam == i) ? bg2 : fg;
         int16_t x1, y1; uint16_t w, h;
-        display.getTextBounds(labels[0], 0, 0, &x1, &y1, &w, &h);
-        display.setCursor(x + (Display::COL_W - w) / 2, my + 1);
-        display.print(labels[0]);
+        oled->getTextBounds(labels[0], 0, 0, &x1, &y1, &w, &h);
+        oled->setCursor(x + (Display::COL_W - w) / 2, my + 1);
+        oled->print(labels[0]);
         int16_t cx = x + Display::COL_W / 2;
         int16_t cy = my + 1 + h + 1 + (mh - (h + 2)) / 2;
         drawRippleSprite(cx, cy, state.rainDrip, iconColor);
@@ -3995,20 +4022,20 @@ void drawStormSubpage(bool bypass) {
         // THNDR: простой вкл/выкл-переключатель, как ARM на STORM.
         const char* txt = state.rainThunder ? "ON" : "OFF";
         int16_t x1, y1; uint16_t w, h;
-        display.getTextBounds(labels[3], 0, 0, &x1, &y1, &w, &h);
-        display.setCursor(x + (Display::COL_W - w) / 2, my + 1);
-        display.print(labels[3]);
-        display.getTextBounds(txt, 0, 0, &x1, &y1, &w, &h);
-        display.setCursor(x + (Display::COL_W - w) / 2, my + mh - h - 1);
-        display.print(txt);
+        oled->getTextBounds(labels[3], 0, 0, &x1, &y1, &w, &h);
+        oled->setCursor(x + (Display::COL_W - w) / 2, my + 1);
+        oled->print(labels[3]);
+        oled->getTextBounds(txt, 0, 0, &x1, &y1, &w, &h);
+        oled->setCursor(x + (Display::COL_W - w) / 2, my + mh - h - 1);
+        oled->print(txt);
       } else {
         int16_t x1, y1; uint16_t w, h;
-        display.getTextBounds(labels[i], 0, 0, &x1, &y1, &w, &h);
-        display.setCursor(x + (Display::COL_W - w) / 2, my + 1);
-        display.print(labels[i]);
-        display.getTextBounds(values[i], 0, 0, &x1, &y1, &w, &h);
-        display.setCursor(x + (Display::COL_W - w) / 2, my + mh - h - 1);
-        display.print(values[i]);
+        oled->getTextBounds(labels[i], 0, 0, &x1, &y1, &w, &h);
+        oled->setCursor(x + (Display::COL_W - w) / 2, my + 1);
+        oled->print(labels[i]);
+        oled->getTextBounds(values[i], 0, 0, &x1, &y1, &w, &h);
+        oled->setCursor(x + (Display::COL_W - w) / 2, my + mh - h - 1);
+        oled->print(values[i]);
       }
       if (state.selectedParam == i) drawCornerCursor(x, my, Display::COL_W, mh, fg);
     }
@@ -4026,17 +4053,17 @@ void drawStormSubpage(bool bypass) {
       uint16_t fg = bypass ? SSD1306_BLACK : SSD1306_WHITE;
       uint16_t bg2 = bypass ? SSD1306_WHITE : SSD1306_BLACK;
       if (state.selectedParam == i) {
-        display.fillRect(x, my, Display::COL_W, mh, fg);
-        display.setTextColor(bg2);
+        oled->fillRect(x, my, Display::COL_W, mh, fg);
+        oled->setTextColor(bg2);
       } else {
-        display.fillRect(x, my, Display::COL_W, mh, bg2);
-        display.setTextColor(fg);
+        oled->fillRect(x, my, Display::COL_W, mh, bg2);
+        oled->setTextColor(fg);
       }
-      display.setTextSize(1);
+      oled->setTextSize(1);
       int16_t x1, y1; uint16_t w, h;
-      display.getTextBounds(labels[i], 0, 0, &x1, &y1, &w, &h);
-      display.setCursor(x + (Display::COL_W - w) / 2, my + 1);
-      display.print(labels[i]);
+      oled->getTextBounds(labels[i], 0, 0, &x1, &y1, &w, &h);
+      oled->setCursor(x + (Display::COL_W - w) / 2, my + 1);
+      oled->print(labels[i]);
       if (i == 0) {
         // DEBR: вместо числа — точка удара и столько осколков вокруг, сколько их летит.
         uint16_t iconColor = (state.selectedParam == i) ? bg2 : fg;
@@ -4044,17 +4071,17 @@ void drawStormSubpage(bool bypass) {
         int16_t cy = my + 1 + h + 1 + (mh - (h + 2)) / 2;
         drawDebrisSprite(cx, cy, state.twstDebr, iconColor);
       } else {
-        display.getTextBounds(values[i], 0, 0, &x1, &y1, &w, &h);
-        display.setCursor(x + (Display::COL_W - w) / 2, my + mh - h - 1);
-        display.print(values[i]);
+        oled->getTextBounds(values[i], 0, 0, &x1, &y1, &w, &h);
+        oled->setCursor(x + (Display::COL_W - w) / 2, my + mh - h - 1);
+        oled->print(values[i]);
       }
       if (state.selectedParam == i) drawCornerCursor(x, my, Display::COL_W, mh, fg);
     }
   } else {
-    display.setTextSize(1);
-    display.setTextColor(bypass ? SSD1306_BLACK : SSD1306_WHITE);
-    display.setCursor(10, 16);
-    display.print("Coming soon...");
+    oled->setTextSize(1);
+    oled->setTextColor(bypass ? SSD1306_BLACK : SSD1306_WHITE);
+    oled->setCursor(10, 16);
+    oled->print("Coming soon...");
   }
   finishFrame(bypass);
 }
@@ -4062,14 +4089,15 @@ void drawStormSubpage(bool bypass) {
 void drawSequencer(bool bypass) {
   g_fillBackground = true;
   uint16_t bg = bypass ? SSD1306_WHITE : SSD1306_BLACK;
-  display.fillScreen(bg);
+  oled->fillScreen(bg);
   uint32_t animTime = getAnimTime();
   uint8_t amt = state.chaos;
   drawWeather(animTime, amt, bypass);
+  placeWeatherBand(bypass);
   drawHeader(Page::SEQUENCER, state.selectedParam, bypass);
   const uint8_t cellSize=7, spacing=1, total=cellSize+spacing;
   uint8_t startX = (Display::W - SEQUENCER_STEPS * total) / 2;
-  uint8_t y=3;
+  uint8_t y = Display::H == 64 ? 26 : 3;
   bool flashNow = state.stepFlashActive && (millis() - state.stepFlashTime < 100);
   uint16_t fg = bypass ? SSD1306_BLACK : SSD1306_WHITE;
   for (uint8_t step=0; step<state.sequencerSteps; step++) {
@@ -4080,22 +4108,24 @@ void drawSequencer(bool bypass) {
     bool active = state.steps[step].active[SEQ_COL_ORDER[state.selectedParam]];
     bool isPlayhead = (step == state.sequencerDisplayStep);
     bool isCursor = (step == state.sequencerCursor);
-    if (isPlayhead && flashNow) display.fillRect(x, y, cellSize, cellSize, fg);
-    else display.fillRect(x, y, cellSize, cellSize, active ? fg : bg);
+    if (Display::H == 64 && isPlayhead && state.sequencerRunning)
+      oled->fillTriangle(x + 1, y - 5, x + 5, y - 5, x + 3, y - 3, fg);
+    if (isPlayhead && flashNow) oled->fillRect(x, y, cellSize, cellSize, fg);
+    else oled->fillRect(x, y, cellSize, cellSize, active ? fg : bg);
     if (bypass) drawDashedRect(x, y, cellSize, cellSize, fg);
-    else display.drawRect(x, y, cellSize, cellSize, fg);
+    else oled->drawRect(x, y, cellSize, cellSize, fg);
     if (isPlayhead && !flashNow) {
-      if (active) display.drawRect(x+1, y+1, cellSize-2, cellSize-2, fg);
+      if (active) oled->drawRect(x+1, y+1, cellSize-2, cellSize-2, fg);
       else {
         for (uint8_t i=0; i<cellSize; i+=2) {
-          display.drawPixel(x+i, y, fg); display.drawPixel(x+i, y+cellSize-1, fg);
-          display.drawPixel(x, y+i, fg); display.drawPixel(x+cellSize-1, y+i, fg);
+          oled->drawPixel(x+i, y, fg); oled->drawPixel(x+i, y+cellSize-1, fg);
+          oled->drawPixel(x, y+i, fg); oled->drawPixel(x+cellSize-1, y+i, fg);
         }
       }
     }
-    if (isCursor) display.fillRect(x+2, y+2, 3, 3, active ? bg : fg);
+    if (isCursor) oled->fillRect(x+2, y+2, 3, 3, active ? bg : fg);
   }
-  const uint8_t my=11, mh=Display::METER_H;
+  const uint8_t my=Display::H == 64 ? 38 : 11, mh=Display::H == 64 ? 26 : Display::METER_H;
   const char* columnLabels[4] = {"NOTE", "CC", seqDestNames[(uint8_t)state.seqDest], "RTRG"};
   uint8_t noteVal = state.steps[state.sequencerCursor].note;
   uint8_t ccVal = state.steps[state.sequencerCursor].cc;
@@ -4127,7 +4157,7 @@ void drawSequencer(bool bypass) {
     uint8_t p = SEQ_COL_ORDER[i]; // визуальная позиция i -> индекс данных p
     uint8_t x = i*32;
     bool triggerActive = state.steps[state.sequencerCursor].active[p];
-    display.fillRect(x, my, Display::COL_W, mh, triggerActive ? fg : bg);
+    oled->fillRect(x, my, Display::COL_W, mh, triggerActive ? fg : bg);
     uint32_t elapsed = millis() - state.triggerTime[p];
     if (elapsed < 150) {
       uint8_t alpha = map(elapsed, 0, 150, 255, 0);
@@ -4137,7 +4167,7 @@ void drawSequencer(bool bypass) {
         for (uint8_t dx=0; dx<Display::COL_W; dx++) {
           if (dx==0 || dx==Display::COL_W-1 || dy==0 || dy==mh-1) {
             uint8_t pat = bayer[(dy + millis()/100) & 7][(dx + millis()/150) & 7];
-            if (pat < threshold) display.drawPixel(x+dx, my+dy, frameColor);
+            if (pat < threshold) oled->drawPixel(x+dx, my+dy, frameColor);
           }
         }
       }
@@ -4154,7 +4184,7 @@ void drawSequencer(bool bypass) {
             if (dx==0 || dx==Display::COL_W-1 || dy==0 || dy==mh-1) {
               if ((dx+dy)%2==0) {
                 uint8_t pat = bayer[(dy + millis()/100) & 7][(dx + millis()/150) & 7];
-                if (pat < threshold) display.drawPixel(x+dx, my+dy, frameColor);
+                if (pat < threshold) oled->drawPixel(x+dx, my+dy, frameColor);
               }
             }
           }
@@ -4162,13 +4192,13 @@ void drawSequencer(bool bypass) {
       }
     }
     if (state.selectedParam == i) drawCornerCursor(x, my, Display::COL_W, mh, triggerActive ? bg : fg);
-    display.setTextSize(1);
+    oled->setTextSize(1);
     uint16_t textColor = triggerActive ? bg : fg;
     uint16_t outlineColor = triggerActive ? fg : bg;
     int16_t x1,y1; uint16_t w,h;
-    display.getTextBounds(columnLabels[p], 0, 0, &x1, &y1, &w, &h);
+    oled->getTextBounds(columnLabels[p], 0, 0, &x1, &y1, &w, &h);
     drawTextWithOutline(x + (Display::COL_W-w)/2, my+2, columnLabels[p], textColor, outlineColor);
-    display.getTextBounds(texts[p], 0, 0, &x1, &y1, &w, &h);
+    oled->getTextBounds(texts[p], 0, 0, &x1, &y1, &w, &h);
     drawTextWithOutline(x + (Display::COL_W-w)/2, my + mh - h - 1, texts[p], textColor, outlineColor);
   }
   finishFrame(bypass);
@@ -4177,14 +4207,15 @@ void drawSequencer(bool bypass) {
 void drawSequencerSetup(bool bypass) {
   g_fillBackground = true;
   uint16_t bg = bypass ? SSD1306_WHITE : SSD1306_BLACK;
-  display.fillScreen(bg);
+  oled->fillScreen(bg);
   uint32_t animTime = getAnimTime();
   uint8_t amt = state.chaos;
   drawWeather(animTime, amt, bypass);
+  placeWeatherBand(bypass);
   drawHeader(Page::SEQUENCER, state.selectedParam, bypass);
   const uint8_t cellSize=7, spacing=1, total=cellSize+spacing;
   uint8_t startX = (Display::W - SEQUENCER_STEPS * total) / 2;
-  uint8_t y=3;
+  uint8_t y = Display::H == 64 ? 26 : 3;
   bool flashNow = state.stepFlashActive && (millis() - state.stepFlashTime < 100);
   uint16_t fg = bypass ? SSD1306_BLACK : SSD1306_WHITE;
   for (uint8_t step=0; step<state.sequencerSteps; step++) {
@@ -4192,22 +4223,24 @@ void drawSequencerSetup(bool bypass) {
     bool active = state.steps[step].active[state.selectedParam];
     bool isPlayhead = (step == state.sequencerDisplayStep);
     bool isCursor = (step == state.sequencerCursor);
-    if (isPlayhead && flashNow) display.fillRect(x, y, cellSize, cellSize, fg);
-    else display.fillRect(x, y, cellSize, cellSize, active ? fg : bg);
+    if (Display::H == 64 && isPlayhead && state.sequencerRunning)
+      oled->fillTriangle(x + 1, y - 5, x + 5, y - 5, x + 3, y - 3, fg);
+    if (isPlayhead && flashNow) oled->fillRect(x, y, cellSize, cellSize, fg);
+    else oled->fillRect(x, y, cellSize, cellSize, active ? fg : bg);
     if (bypass) drawDashedRect(x, y, cellSize, cellSize, fg);
-    else display.drawRect(x, y, cellSize, cellSize, fg);
+    else oled->drawRect(x, y, cellSize, cellSize, fg);
     if (isPlayhead && !flashNow) {
-      if (active) display.drawRect(x+1, y+1, cellSize-2, cellSize-2, fg);
+      if (active) oled->drawRect(x+1, y+1, cellSize-2, cellSize-2, fg);
       else {
         for (uint8_t i=0; i<cellSize; i+=2) {
-          display.drawPixel(x+i, y, fg); display.drawPixel(x+i, y+cellSize-1, fg);
-          display.drawPixel(x, y+i, fg); display.drawPixel(x+cellSize-1, y+i, fg);
+          oled->drawPixel(x+i, y, fg); oled->drawPixel(x+i, y+cellSize-1, fg);
+          oled->drawPixel(x, y+i, fg); oled->drawPixel(x+cellSize-1, y+i, fg);
         }
       }
     }
-    if (isCursor) display.fillRect(x+2, y+2, 3, 3, active ? bg : fg);
+    if (isCursor) oled->fillRect(x+2, y+2, 3, 3, active ? bg : fg);
   }
-  const uint8_t setupY=11, setupH=Display::METER_H;
+  const uint8_t setupY=Display::H == 64 ? 38 : 11, setupH=Display::H == 64 ? 26 : Display::METER_H;
   const char* labels[4] = {"BPM","STEPS","CC","SCALE"};
   char values[4][8];
   if (state.midiRunning) sprintf(values[0], "%.0f", state.bpm);
@@ -4223,16 +4256,16 @@ void drawSequencerSetup(bool bypass) {
   }
   for (uint8_t i=0; i<4; i++) {
     uint8_t x = i*32;
-    display.fillRect(x, setupY, Display::COL_W, setupH, bg);
+    oled->fillRect(x, setupY, Display::COL_W, setupH, bg);
     if (state.selectedParam == i) drawCornerCursor(x, setupY, Display::COL_W, setupH, fg);
-    display.setTextSize(1); display.setTextColor(fg);
+    oled->setTextSize(1); oled->setTextColor(fg);
     int16_t x1,y1; uint16_t w,h;
-    display.getTextBounds(labels[i], 0, 0, &x1, &y1, &w, &h);
-    display.setCursor(x + (Display::COL_W-w)/2, setupY+2);
-    display.print(labels[i]);
-    display.getTextBounds(values[i], 0, 0, &x1, &y1, &w, &h);
-    display.setCursor(x + (Display::COL_W-w)/2, setupY + setupH - h - 1);
-    display.print(values[i]);
+    oled->getTextBounds(labels[i], 0, 0, &x1, &y1, &w, &h);
+    oled->setCursor(x + (Display::COL_W-w)/2, setupY+2);
+    oled->print(labels[i]);
+    oled->getTextBounds(values[i], 0, 0, &x1, &y1, &w, &h);
+    oled->setCursor(x + (Display::COL_W-w)/2, setupY + setupH - h - 1);
+    oled->print(values[i]);
   }
   if (state.midiLearnActive) drawMidiLearnBanner(bypass);
   finishFrame(bypass);
@@ -4249,7 +4282,7 @@ void updateDisplay() {
     if (elapsed < 150) {
       uint16_t bg = state.transitionDirection ? SSD1306_WHITE : SSD1306_BLACK;
       uint16_t fg = state.transitionDirection ? SSD1306_BLACK : SSD1306_WHITE;
-      display.fillScreen(bg);
+      oled->fillScreen(bg);
       uint8_t progress = map(elapsed, 0, 150, 0, 100);
       uint8_t radius = map(progress, 0, 100, 0, 64);
       // «Пиксель внутри круга» без корня: при целом радиусе floor(sqrt(d²)) < r
@@ -4263,12 +4296,12 @@ void updateDisplay() {
           if (dx * dx + dy * dy < radius2) {
             uint8_t pat = bayer[y & 7][x & 7];
             if (pat < patThreshold) {
-              display.drawPixel(x, y, fg);
+              oled->drawPixel(x, y, fg);
             }
           }
         }
       }
-      display.flush();
+      oled->flush();
       state.displayDirty = true;
       return;
     } else {
@@ -4303,12 +4336,12 @@ void updateDisplay() {
         uint16_t color = bypass ? SSD1306_BLACK : SSD1306_WHITE;
         for (uint8_t i = 0; i < 2; i++) {
           for (uint8_t x = 0; x < Display::W; x++) {
-            display.drawPixel(x, i, color);
-            display.drawPixel(x, Display::H - 1 - i, color);
+            oled->drawPixel(x, i, color);
+            oled->drawPixel(x, Display::H - 1 - i, color);
           }
           for (uint8_t y = 0; y < Display::H; y++) {
-            display.drawPixel(i, y, color);
-            display.drawPixel(Display::W - 1 - i, y, color);
+            oled->drawPixel(i, y, color);
+            oled->drawPixel(Display::W - 1 - i, y, color);
           }
         }
         needDisplay = true;
@@ -4323,12 +4356,12 @@ void updateDisplay() {
         uint16_t color = bypass ? SSD1306_BLACK : SSD1306_WHITE;
         for (uint8_t i = 0; i < 2; i++) {
           for (uint8_t x = 0; x < Display::W; x++) {
-            display.drawPixel(x, i, color);
-            display.drawPixel(x, Display::H - 1 - i, color);
+            oled->drawPixel(x, i, color);
+            oled->drawPixel(x, Display::H - 1 - i, color);
           }
           for (uint8_t y = 0; y < Display::H; y++) {
-            display.drawPixel(i, y, color);
-            display.drawPixel(Display::W - 1 - i, y, color);
+            oled->drawPixel(i, y, color);
+            oled->drawPixel(Display::W - 1 - i, y, color);
           }
         }
         needDisplay = true;
@@ -4343,19 +4376,19 @@ void updateDisplay() {
         uint16_t color = bypass ? SSD1306_BLACK : SSD1306_WHITE;
         for (uint8_t i = 0; i < 2; i++) {
           for (uint8_t x = 0; x < Display::W; x++) {
-            display.drawPixel(x, i, color);
-            display.drawPixel(x, Display::H - 1 - i, color);
+            oled->drawPixel(x, i, color);
+            oled->drawPixel(x, Display::H - 1 - i, color);
           }
           for (uint8_t y = 0; y < Display::H; y++) {
-            display.drawPixel(i, y, color);
-            display.drawPixel(Display::W - 1 - i, y, color);
+            oled->drawPixel(i, y, color);
+            oled->drawPixel(Display::W - 1 - i, y, color);
           }
         }
         needDisplay = true;
       }
     }
   }
-  if (needDisplay) display.flush();
+  if (needDisplay) oled->flush();
 }
 
 // ============================================================
@@ -4581,19 +4614,26 @@ void setup() {
   pinMode(Pins::ENC_A, INPUT_PULLUP);
   pinMode(Pins::ENC_B, INPUT_PULLUP);
   Wire.begin(Pins::SDA, Pins::SCL);
+  Display::H = espidi::displayHeight();
+  if (Display::H == 64) {
+    Display::METER_Y = 40;
+    Display::METER_H = 24;
+  }
+  static RedSeaDisplay panel(Display::W, Display::H, &Wire, -1);
+  oled = &panel;
   randomSeed(analogRead(0) + micros());
   state.twstRng = (uint32_t)random(1, 0x7FFFFFFF);
-  if (!display.begin(SSD1306_SWITCHCAPVCC, 0x3C)) {
+  if (!oled->begin(SSD1306_SWITCHCAPVCC, 0x3C)) {
     while (1) delay(1000);
   }
-  display.clearDisplay();
-  display.setTextSize(1);
-  display.setTextColor(SSD1306_WHITE);
-  display.setCursor(0, 0);
-  display.print("RED SEA");
-  display.setCursor(0, 10);
-  display.print("BOOTING...");
-  display.display();
+  oled->clearDisplay();
+  oled->setTextSize(1);
+  oled->setTextColor(SSD1306_WHITE);
+  oled->setCursor(0, 0);
+  oled->print("RED SEA");
+  oled->setCursor(0, 10);
+  oled->print("BOOTING...");
+  oled->display();
   lastEncState = (digitalRead(Pins::ENC_A) << 1) | digitalRead(Pins::ENC_B);
   attachInterrupt(digitalPinToInterrupt(Pins::ENC_A), encoderISR, CHANGE);
   attachInterrupt(digitalPinToInterrupt(Pins::ENC_B), encoderISR, CHANGE);
@@ -4601,9 +4641,9 @@ void setup() {
   loadSettings();
   for (uint8_t i = 0; i < 8; i++) state.frozenBackup[i] = getSnowTargetFrozen(i);
   delay(50);
-  display.clearDisplay();
-  display.display();
-  display.startSender();
+  oled->clearDisplay();
+  oled->display();
+  oled->startSender();
   state.displayDirty = true;
   engineBegin();
 }
